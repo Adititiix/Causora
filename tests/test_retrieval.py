@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from fakes import CountingEmbedder
+from incident_copilot.config import Settings
 from incident_copilot.embeddings import HashingEmbedder
 from incident_copilot.ingestion import ingest_paths
 from incident_copilot.retrieval import (
@@ -14,7 +15,10 @@ from incident_copilot.retrieval import (
     Retriever,
     VectorRetriever,
     get_retriever,
+    keyword,
 )
+from incident_copilot.retrieval.date_aware import clear_log_catalog_cache
+from incident_copilot.retrieval.evidence import clear_resolution_cache
 
 pytestmark = pytest.mark.db
 
@@ -161,3 +165,59 @@ def test_error_link_never_exceeds_k_or_duplicates(indexed):
     assert len(hits) == 5
     assert len({h.chunk_id for h in hits}) == 5
     assert [h.rank for h in hits] == [1, 2, 3, 4, 5]
+
+
+# ---- the default retriever is unchanged ---------------------------------------------------
+
+# (path, section, origin) of the top 8, recorded with the code as it was BEFORE keyword and
+# hybrid search were added (commit f6d89f3), on this dataset with the fake embedder.
+DEFAULT_BEFORE_HYBRID = {
+    "Why did the transform_orders task in the orders_etl pipeline fail on 2026-09-04?": [
+        ("incidents/INC-2041.md", "Summary", "vector"),
+        ("incidents/INC-2032.md", "Summary", "vector"),
+        ("incidents/INC-2034.md", "Summary", "vector"),
+        ("incidents/INC-2040.md", "Summary", "vector"),
+        ("incidents/INC-2033.md", "Summary", "vector"),
+        ("incidents/INC-2031.md", "Summary", "vector"),
+        ("incidents/INC-2035.md", "Summary", "vector"),
+        ("incidents/INC-2041.md", "Root cause", "cause_section"),
+    ],
+    "How do I fix a KeyError after an upstream column was renamed?": [
+        ("runbooks/column-renamed-upstream.md", "Likely causes", "vector"),
+        ("runbooks/column-renamed-upstream.md", "Symptoms", "vector"),
+        ("incidents/INC-2041.md", "Root cause", "vector"),
+        ("runbooks/dependency-version-conflict.md", "Likely causes", "vector"),
+        ("incidents/INC-2035.md", "Root cause", "vector"),
+        ("schemas/orders_raw.md", "orders_raw", "vector"),
+        ("runbooks/not-null-violation.md", "Symptoms", "vector"),
+        ("schemas/customer_360.md", "customer_360", "related_document"),
+    ],
+    "What does INC-2041 say about customer_tier?": [
+        ("incidents/INC-2041.md", "Root cause", "vector"),
+        ("schemas/customer_360.md", "customer_360", "vector"),
+        ("logs/customer_360/2026-09-12__load_customer_360.log", "run summary", "vector"),
+        ("runbooks/deadlock-detected.md", "Symptoms", "error_link"),
+        ("logs/customer_360/2026-09-16__load_customer_360.log", "run summary", "vector"),
+        ("runbooks/not-null-violation.md", "Symptoms", "error_link"),
+        ("logs/customer_360/2026-09-22__join_loyalty.log", "run summary", "vector"),
+        ("logs/customer_360/2026-08-19__build_customer_profile.log", "run summary", "vector"),
+    ],
+}
+
+
+def test_default_retriever_returns_exactly_what_it_did_before_hybrid(indexed, monkeypatch):
+    def no_keyword_search(*args, **kwargs):
+        raise AssertionError("the default retriever must not run a keyword search")
+
+    monkeypatch.setattr(keyword.KeywordRetriever, "search", no_keyword_search)
+    clear_log_catalog_cache()
+    clear_resolution_cache()
+    try:
+        r = get_retriever(Settings.model_fields["retriever"].default, HashingEmbedder())
+        for question, expected in DEFAULT_BEFORE_HYBRID.items():
+            hits = r.retrieve(question, 8)
+            assert [(h.path, h.section, h.origin) for h in hits] == expected, question
+            assert all("rrf_score" not in h.scores for h in hits)
+    finally:
+        clear_log_catalog_cache()
+        clear_resolution_cache()

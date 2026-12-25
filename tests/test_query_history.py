@@ -10,7 +10,7 @@ from incident_copilot.embeddings import HashingEmbedder
 from incident_copilot.generation import FakeLLMProvider, answer_question
 from incident_copilot.ingestion import ingest_paths
 from incident_copilot.observability import log_query, query_history
-from incident_copilot.retrieval import Filters, VectorRetriever
+from incident_copilot.retrieval import Filters, HybridRetriever, VectorRetriever
 
 pytestmark = pytest.mark.db
 
@@ -25,9 +25,10 @@ def corpus(ingest_db, dataset, tmp_path):
     return root
 
 
-def ask_and_log(question="KeyError customer_tier column renamed upstream transform", k=4):
+def ask_and_log(question="KeyError customer_tier column renamed upstream transform", k=4,
+                retriever_cls=VectorRetriever):
     outcome = answer_question(
-        question, retriever=VectorRetriever(HashingEmbedder()),
+        question, retriever=retriever_cls(HashingEmbedder()),
         llm_factory=lambda: FakeLLMProvider([{
             "insufficient_evidence": False, "summary": "s",
             "evidence": [{"claim": "c", "evidence_ids": ["E1"]}], "inference": [],
@@ -115,3 +116,18 @@ def test_retrieval_fk_is_set_null(test_db_url):
     rule = q(test_db_url, "SELECT confdeltype FROM pg_constraint "
                           "WHERE conname = 'retrievals_chunk_id_fkey'")
     assert rule == [("n",)]
+
+
+def test_keyword_and_rrf_scores_are_logged_only_for_retrievers_that_have_them(corpus, ingest_db):
+    sql = ("SELECT rrf_score, keyword_score, vector_score FROM retrievals WHERE query_id = %s "
+           "ORDER BY rank")
+    outcome, qid = ask_and_log(retriever_cls=HybridRetriever)
+    rows = q(ingest_db, sql, (qid,))
+    assert len(rows) == 4 and any(r[1] is not None for r in rows)
+    for (rrf, keyword, vector), h in zip(rows, outcome.hits, strict=True):
+        assert rrf == pytest.approx(h.scores["rrf_score"], rel=1e-5)
+        assert vector == pytest.approx(h.scores["vector_similarity"], rel=1e-5)
+        assert keyword == (pytest.approx(h.scores["keyword_score"], rel=1e-5)
+                           if "keyword_score" in h.scores else None)
+    _, qid = ask_and_log()
+    assert [r[:2] for r in q(ingest_db, sql, (qid,))] == [(None, None)] * 4

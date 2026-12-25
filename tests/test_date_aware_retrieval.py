@@ -7,11 +7,15 @@ from incident_copilot.ingestion import ingest_paths
 from incident_copilot.retrieval import (
     DateAwareRetriever,
     ErrorLinkRetriever,
+    EvidenceRetriever,
     Filters,
+    HybridRetriever,
+    KeywordRetriever,
     VectorRetriever,
     get_retriever,
 )
 from incident_copilot.retrieval.date_aware import clear_log_catalog_cache, load_log_catalog
+from incident_copilot.retrieval.evidence import clear_resolution_cache
 
 pytestmark = pytest.mark.db
 
@@ -143,3 +147,49 @@ def test_registry_names(corpus):
     e = HashingEmbedder()
     assert get_retriever("vector+date", e).name == "vector+date"
     assert get_retriever("vector+error_link+date", e).name == "vector+error_link+date"
+
+
+# ---- keyword and hybrid as the base retriever ---------------------------------------------
+
+
+@pytest.mark.parametrize("cls", [KeywordRetriever, HybridRetriever])
+def test_keyword_and_hybrid_honour_the_same_filters(corpus, cls):
+    e = HashingEmbedder()
+    question = Q.format(D2) + " customer_tier division"
+    assert {LOG_D1, LOG_D2} <= log_paths(cls(e).retrieve(question, 20))
+
+    dated = DateAwareRetriever(e, cls).retrieve(question, 20)
+    assert log_paths(dated) == {LOG_D2}
+    assert {"runbooks/division.md", "runbooks/rename.md"} <= set(paths(dated))
+
+    runbooks = cls(e).retrieve(question, 20, Filters(source_types=("runbook",)))
+    assert {h.source_type for h in runbooks} == {"runbook"}
+    assert cls(e).retrieve(question, 20, Filters(pipeline="no_such_pipeline")) == []
+    assert len(cls(e).retrieve(question, 1)) == 1
+
+
+def test_error_link_and_date_filter_work_on_a_hybrid_base(corpus):
+    question = Q.format(D2)
+    # k=2: the runbook can only get in through the link, not through the base search.
+    hits = get_retriever("hybrid+error_link+date", HashingEmbedder()).retrieve(question, 2)
+    assert log_paths(hits) == {LOG_D2}
+    link = hits[-1]
+    assert (link.path, link.origin, link.linked_from) == ("runbooks/rename.md", "error_link",
+                                                          LOG_D2)
+    assert hits[0].scores["rrf_score"] > 0  # the base hit came from the fused list
+
+
+def test_evidence_selection_works_on_a_hybrid_base(corpus):
+    e, question = HashingEmbedder(), Q.format(D2)
+    scope = Filters(log_date=D2, log_pipeline="orders_etl", log_task="transform_orders")
+    fused = HybridRetriever(e).retrieve(question, 24, scope)
+    clear_resolution_cache()
+    try:
+        hits = EvidenceRetriever(e, hybrid=True, log_context_companions=True,
+                                 related_documents=True).retrieve(question, 4, scope)
+    finally:
+        clear_resolution_cache()
+    assert hits[0].chunk_id == fused[0].chunk_id  # RRF order is kept, not re-sorted
+    assert hits[0].metadata["provenance"]["hybrid_rank"] == 1
+    assert log_paths(hits) == {LOG_D2} and "runbooks/rename.md" in paths(hits)
+    assert [h.rank for h in hits] == list(range(1, len(hits) + 1)) and len(hits) <= 4
