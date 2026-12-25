@@ -10,6 +10,9 @@ Built in layers. Each layer is runnable and tested before the next one starts.
 Database, synthetic dataset, chunking, redaction, local embeddings, incremental indexing,
 vector retrieval, grounded answers with verified citations, refusal, `/ask`, `/ingest`, tests, CI.
 
+## Project Demo
+https://github.com/user-attachments/assets/e951bac3-20dd-42f6-b152-6895b40d74d9
+
 ---
 
 ## 1. Quick start (Windows PowerShell)
