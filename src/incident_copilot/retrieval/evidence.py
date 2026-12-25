@@ -285,8 +285,8 @@ class EvidenceRetriever(ErrorLinkRetriever):
                  companion_min_similarity: float | None = None,
                  log_context_companions: bool = False, cap_only_when_dated: bool = False,
                  related_documents: bool = False, max_related: int = 2,
-                 max_seed_documents: int = 3):
-        super().__init__(embedder, max_links=max_links)
+                 max_seed_documents: int = 3, hybrid: bool = False):
+        super().__init__(embedder, max_links=max_links, hybrid=hybrid)
         self.name = name
         self.related_documents = related_documents
         self.max_related = max_related
@@ -312,10 +312,13 @@ class EvidenceRetriever(ErrorLinkRetriever):
         cap = (self.max_chunks_per_document
                if not self.cap_only_when_dated or filters.log_date else None)
         depth = k * self.candidate_factor if cap else k
-        candidates = self.vector.search(question_vec, depth, filters)
-        # Equal distances are ordered by chunk id, so identical inputs give identical output.
-        candidates.sort(key=lambda h: (h.scores["vector_distance"], h.chunk_id))
-        candidates = [_with_provenance(h, vector_rank=i)
+        candidates = self.search_question(question, question_vec, depth, filters)
+        if self.hybrid is None:
+            # Equal distances are ordered by chunk id, so identical inputs give identical output.
+            candidates.sort(key=lambda h: (h.scores["vector_distance"], h.chunk_id))
+        # Hybrid candidates keep their RRF order (ties are already settled there).
+        rank_name = "vector_rank" if self.hybrid is None else "hybrid_rank"
+        candidates = [_with_provenance(h, **{rank_name: i})
                       for i, h in enumerate(candidates, start=1)]
         primary = diversify(candidates, k, cap)
         related = (self._related(question, question_vec, primary, filters)

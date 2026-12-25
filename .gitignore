@@ -31,3 +31,6 @@ airflow/airflow.db
 
 # Generated evaluation reports
 eval/results/
+
+# Personal interview notes
+INTERVIEW_NOTES.md

@@ -53,6 +53,9 @@ DESCRIPTIONS = {
                                                "is dated to",
     "vector+error_link+evidence+context+scoped+date": "evidence+context with the per-document "
                                                       "cap only for dated-log questions",
+    "keyword": "Postgres full-text search on the question's terms (OR-ed); not BM25",
+    "hybrid": "vector and keyword search merged with Reciprocal Rank Fusion",
+    "hybrid+error_link+date": "vector+error_link+date with hybrid as the base search",
 }
 
 

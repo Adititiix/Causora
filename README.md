@@ -93,7 +93,7 @@ incident-copilot/
 │   ├── api/                       # main.py (/health, /health/db, /ask, /ingest), schemas.py, errors.py
 │   ├── chunking/                  # Day 2   logs.py, sections.py (runbooks+incidents), schemas.py
 │   ├── ingestion/                 # Day 2,8,9  sources.py, ingest.py (ingest_paths), cli.py
-│   ├── retrieval/                 # base.py (Retriever, Hit, Filters), vector.py, error_link.py
+│   ├── retrieval/                 # base.py (Retriever, Hit, Filters), vector.py, error_link.py, date_aware.py, evidence.py; opt-in keyword.py, hybrid.py
 │   ├── generation/                # llm.py (Gemini, Fake), prompt.py, answer.py (gate, validation, citations)
 │   ├── evaluation/                # retrieval_smoke.py (hit@k, similarity distributions); answer_eval.py (real-LLM answers); RAGAS on Day 6
 │   ├── observability/             # query_log.py: queries + retrievals rows with evidence snapshots
@@ -108,7 +108,7 @@ incident-copilot/
 │   ├── extra/                     # YOUR additions; never overwritten by the generator
 │   └── manifest.json              # every file with hash, type, pipeline, scenario
 ├── eval/questions.seed.jsonl      # 50 questions with ground truth and expected sources
-├── tests/                         # 328 tests (85 need Postgres, 2 need the cached model)
+├── tests/                         # 756 tests (125 need Postgres, 2 need the cached model)
 └── docs/                          # architecture diagrams, results table (Day 7, 14)
 ```
 
@@ -153,14 +153,14 @@ Copy `.env.example` to `.env`. A test (`test_env_example_stays_in_sync_with_sett
 | `DATA_DIR` | data | Ingestion | Corpus root; `documents.path` is relative to it. Docker sets `/app/data` |
 | `EMBEDDING_MODEL` / `EMBEDDING_DIM` | BAAI/bge-small-en-v1.5 / 384 | Day 2 | Free, local, CPU, via fastembed. **384 is baked into the schema** (`vector(384)`); a different size is refused with a clear error |
 | `EMBEDDING_CACHE_DIR` | .cache/fastembed | Day 2 | Model download folder. Docker sets `/models`, a named volume, so rebuilds do not re-download |
-| `RERANKER_MODEL` | cross-encoder/ms-marco-MiniLM-L-6-v2 | Day 5 | Free, local |
+| `RERANKER_MODEL` | cross-encoder/ms-marco-MiniLM-L-6-v2 | *unused* | Reserved for a reranker, which is not implemented |
 | `GEMINI_API_KEY` / `LLM_MODEL` | *(blank)* / gemini-3.8-flash | Day 3 | Free key from aistudio.google.com/apikey. See the note on model names below. Blank key: `/ask` answers 503 `llm_not_configured` instead of guessing |
 | `LLM_TIMEOUT_SECONDS` / `LLM_MAX_RETRIES` / `LLM_TOTAL_TIMEOUT_SECONDS` | 30 / 3 / 60 | Day 3 | Per-call timeout (also sent to Gemini as its server deadline; a slower call returns 504 "Deadline expired"); retries with jittered backoff for HTTP 408/429/500/502/503/504 and network timeouts, never for 400/401/403/404; all attempts and waits together stay within the total |
 | `ASK_TOP_K` | 8 | Day 3 | Chunks retrieved and shown to the LLM; a request's `top_k` (1-20) overrides it |
-| `RETRIEVER` | vector+error_link+evidence+context+scoped+date | Day 3 | Default since 2026-10-29 (owner-approved): `vector+error_link+date` plus evidence selection (the matched runbook's Resolution section, a dated failed log's traceback; `retrieval/evidence.py`). On the 50 seed questions it refused 0/44 answerable questions; `vector+error_link+date` refused 12/44 and 15/44 in two runs (e.g. Q030: the runbook's Resolution was never retrieved). Others: `vector`, `vector+error_link`, `vector+date`, `vector+error_link+date`. Section 6b |
+| `RETRIEVER` | vector+error_link+evidence+context+scoped+date | Day 3 | Default since 2026-10-29 (owner-approved): `vector+error_link+date` plus evidence selection (the matched runbook's Resolution section, a dated failed log's traceback; `retrieval/evidence.py`). On the 50 seed questions it refused 0/44 answerable questions; `vector+error_link+date` refused 12/44 and 15/44 in two runs (e.g. Q030: the runbook's Resolution was never retrieved). Others: `vector`, `vector+error_link`, `vector+date`, `vector+error_link+date`, and the opt-in `keyword`, `hybrid`, `hybrid+error_link+date`. Section 6b |
 | `MIN_SIMILARITY` | 0.72 | Day 3 | Pre-LLM refusal gate on the best question similarity. Calibrated on the seed questions (section 6b) |
 | `UI_API_URL` / `UI_REQUEST_TIMEOUT_SECONDS` | http://127.0.0.1:8000 / 120 | Chat UI | Base URL of the API the Streamlit page calls, and how long it waits for one `/ask`. Section 6c |
-| `RETRIEVAL_TOP_K` / `RERANK_TOP_N` | 20 / 5 | Day 4-5 | Candidates fetched / chunks kept after reranking |
+| `RETRIEVAL_TOP_K` / `RERANK_TOP_N` | 20 / 5 | *unused* | Reserved for reranking; no code reads them today |
 | `ABSTAIN_THRESHOLD` | 0.0 | Day 5 | Reserved for a reranker-score gate. `/ask` uses `MIN_SIMILARITY` today |
 
 **Gemini model names change fast.** `gemini-2.0-flash` was shut down on 2026-06-01. Before
@@ -231,21 +231,22 @@ ingestion_runs ──< documents ──< chunks >──< retrievals >── quer
 | Table | Purpose | Layer |
 |---|---|---|
 | `documents` | One row per source file. `content_hash` drives incremental re-indexing; `verified` is for the feedback loop | 2, 9 |
-| `chunks` | The unit of retrieval. Holds the `embedding vector(384)` **and** a generated `tsv` full-text column, so hybrid search runs in one database. HNSW and GIN indexes | 2, 4 |
+| `chunks` | The unit of retrieval. Holds the `embedding vector(384)` **and** a generated `tsv` full-text column, so vector and keyword search run in one database. HNSW and GIN indexes | 2, 4 |
 | `queries` | Every question: answer, abstained?, latency, tokens, cost | 3, 11 |
-| `retrievals` | Which chunks each query retrieved, with `keyword_score`, `vector_score`, `rrf_score`, `rerank_score`, `used_in_answer` | 4, 5, 11 |
+| `retrievals` | Which chunks each query retrieved, with `keyword_score`, `vector_score`, `rrf_score`, `rerank_score`, `used_in_answer`. `keyword_score` and `rrf_score` are filled only by the opt-in keyword/hybrid retrievers; `rerank_score` is never written | 4, 5, 11 |
 | `ingestion_runs` | Each ingestion run (manual, Airflow, failure callback, CI) | 8, 9 |
 | `eval_questions`, `eval_runs`, `eval_results` | Eval set and per-config RAGAS scores | 6 |
 
 Decisions worth knowing:
 
-- **Keyword search uses Postgres full-text (`ts_rank_cd`), which is BM25-like but not true
-  BM25.** That is why the column is `keyword_score`, and why you should describe this project
-  as "hybrid (full-text + vector)" rather than claim BM25. Real BM25 would need an extension
-  such as ParadeDB's `pg_search`, or a Python `rank_bm25` index. Tested behaviour: error names
+- **Keyword search is optional, off by default, and is not BM25.** It uses Postgres full-text
+  search ranked with `ts_rank`, which has no inverse document frequency: a rare error name
+  counts no more than a common word. That is why the column is `keyword_score`. The default
+  retriever is vector-based and does not use it (section 6b). Tested behaviour: error names
   like `KeyError` match as written; identifiers are split on underscores
   (`orders_fact_pkey` becomes `orders`, `fact`, `pkey`) and the query is split the same way;
-  full file paths stay one token.
+  full file paths and dotted names stay one token, so `UniqueViolation` alone does not match
+  `psycopg2.errors.UniqueViolation`.
 - `chunks.embedding` is nullable, so you can test chunking (Day 2a) before embedding (Day 2b).
 - Deleting a document cascades to its chunks (tested).
 
@@ -345,6 +346,27 @@ POST /ask
            -> queries row + retrievals rows with evidence snapshots              observability/
 ```
 
+### What retrieval does today
+
+| Part | Status | Where |
+|---|---|---|
+| Vector search (cosine, pgvector HNSW) | **On**: the base of the default retriever | `retrieval/vector.py` |
+| Date filter, error link, evidence selection | **On** in the default retriever | `date_aware.py`, `error_link.py`, `evidence.py` |
+| Postgres full-text keyword search | Opt-in: `keyword` | `retrieval/keyword.py` |
+| Vector + keyword merged with Reciprocal Rank Fusion (RRF) | Opt-in: `hybrid`, `hybrid+error_link+date` | `retrieval/hybrid.py` |
+| Reranking | Not implemented | |
+
+- **Keyword query.** The question's terms, minus English function words, are joined with OR,
+  because `plainto_tsquery` requires every word to appear in one chunk. Identifiers such as
+  `customer_tier` and `INC-2045` are kept whole and must match as written. There is no
+  stemming: `fail` does not match `failed`.
+- **RRF.** Each search returns its 24 best chunks. A chunk scores `1 / (60 + rank)` in each list
+  that contains it, and the scores are added. There are no weights. Ties go to the chunk more
+  similar to the question, then by path.
+- `MIN_SIMILARITY` still reads cosine similarity, never the keyword or RRF score.
+- To try it in the API, set `RETRIEVER=hybrid+error_link+date` in `.env`. It has the date filter
+  and the error link, but not the evidence selection that the default adds.
+
 ### Endpoints
 
 | Route | Body | Success | Errors (`{"error": {"code", "message"}}`) |
@@ -418,7 +440,7 @@ response schema, and a timeout. HTTP 429 and 503 are retried with backoff (1 s, 
 ### Retrieval evaluation (no LLM)
 
 ```powershell
-docker compose exec api python -m incident_copilot.evaluation.retrieval_smoke             # both retrievers
+docker compose exec api python -m incident_copilot.evaluation.retrieval_smoke             # the four established retrievers
 docker compose exec api python -m incident_copilot.evaluation.retrieval_smoke --window 4  # temp index, 4-entry log window
 ```
 
@@ -441,9 +463,41 @@ Findings, stated as measured:
   from 55.6% to 38.9%.
 - **Dates are the remaining weakness.** All 5 answerable misses in the top 8 are logs of the
   right task on the wrong date; embeddings barely separate `2026-09-04` from `2026-09-21`.
-  Hybrid keyword search or date-aware filtering (Day 4) is the planned fix.
+  Date-aware filtering was added to fix this and is on by default; keyword search is opt-in.
 - **The 4-entry error window is worse** on almost every metric. It also creates 375 chunks
   instead of 324, and the extra "middle" chunks crowd the top-k. The 8-entry window stays.
+
+#### How to run the evaluation
+
+Needs the database, an indexed corpus and the cached embedding model; no LLM key. From the
+repository root in PowerShell:
+
+```powershell
+docker compose up -d db
+python -m incident_copilot.evaluation.retrieval_benchmark `
+    --questions eval/questions.seed.jsonl `
+    --baseline "vector+error_link+date" `
+    --retriever "hybrid" --retriever "hybrid+error_link+date"
+```
+
+It prints a comparison and writes it to a new folder `eval/results/<RUN_ID>_retrieval/`. Without
+`--retriever` it runs every opt-in retriever, which takes much longer.
+
+Measured on 2026-12-25 (50 seed questions, 44 answerable; 118 documents, 362 chunks):
+
+| Retriever | Hit@1 | Hit@5 | All@5 | All@8 | MRR |
+|---|---|---|---|---|---|
+| `vector` | 47.7% | 81.8% | 52.3% | 56.8% | 0.595 |
+| `keyword` | 65.9% | 77.3% | 36.4% | 40.9% | 0.698 |
+| `hybrid` | 52.3% | 81.8% | 40.9% | 50.0% | 0.627 |
+| `vector+error_link+date` | 59.1% | 86.4% | 86.4% | 93.2% | 0.699 |
+| `hybrid+error_link+date` | 52.3% | 90.9% | 88.6% | 100% | 0.685 |
+
+Hybrid is not a clear win. It finds the right log more often (18/18 log questions against
+15/18), but ranks several runbooks lower, so Hit@1 and MRR fall. On its own, `hybrid` has a lower
+All@5 than `vector`. The All@5 gain with the error link is one question out of 44. These are
+synthetic questions that were also used to develop the other retrievers, so treat this as a
+regression check. The default was not changed.
 
 ### Answer evaluation (real LLM)
 
@@ -726,7 +780,7 @@ work without a key.
 
 | Layer | Plugs into | What changes |
 |---|---|---|
-| Hybrid retrieval | `retrieval/` + existing `tsv` and `embedding` columns | New module only; schema already has both indexes |
+| Hybrid retrieval | `retrieval/` + existing `tsv` and `embedding` columns | Done, opt-in: `keyword.py`, `hybrid.py` (section 6b) |
 | Reranking | `retrieval/` + `RERANKER_MODEL`, `rerank_score` column | New module only |
 | Citations | `generation/` + `retrievals.used_in_answer` | New module only |
 | RAGAS evaluation | `evaluation/` + `eval_*` tables, `questions.seed.jsonl` | New module only; CI gets an `eval` job |
@@ -812,11 +866,11 @@ python -m pytest -m "not slow"       # no embedding model needed
 python -m ruff check .
 ```
 
-Current suite: **508 tests** (run locally in two parts: `-m "not db"` 410 passed and `-m db` 98
+Current suite: **756 tests** (run locally in parts: `-m "not db"` 631 passed and `-m db` 125
 passed, 0 skipped; warnings come from third-party packages):
 
 | Marker | Count | Needs | Skips when |
 |---|---|---|---|
-| *(none)* | 408 | nothing: no network, no model, no API key (uses `HashingEmbedder` and `FakeLLMProvider`) | never |
-| `db` | 98 | Postgres from `docker compose up -d db`; each run uses a throwaway database | Postgres unreachable (the reason is printed) |
+| *(none)* | 629 | nothing: no network, no model, no API key (uses `HashingEmbedder` and `FakeLLMProvider`) | never |
+| `db` | 125 | Postgres from `docker compose up -d db`; each run uses a throwaway database | Postgres unreachable (the reason is printed) |
 | `slow` | 2 | `python -m pip install -r requirements-ml.txt` and `python -m incident_copilot.embeddings download` | model not cached; it never downloads |

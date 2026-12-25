@@ -1,8 +1,8 @@
-"""The retrieval interface shared by every retriever (vector now; hybrid and rerank later).
+"""The retrieval interface shared by every retriever (vector, keyword, hybrid; rerank later).
 
-A later HybridRetriever or RerankingRetriever implements the same `retrieve()` and adds its
-own entries to `Hit.scores` (e.g. "keyword", "rrf", "rerank"), so callers, the API and the
-eval harness need no changes.
+Each retriever implements the same `retrieve()` and adds its own entries to `Hit.scores`
+(keyword.py: "keyword_score", "keyword_rank"; hybrid.py: also "vector_rank", "rrf_score"), so
+callers, the API and the eval harness need no changes.
 """
 
 from dataclasses import dataclass, field
@@ -50,13 +50,15 @@ class Hit:
     # "vector_similarity" is always the similarity to the QUESTION.
     scores: dict[str, float] = field(default_factory=dict)
     metadata: dict = field(default_factory=dict)
-    # How the hit was found: "vector" (question search) or "error_link" (see error_link.py).
+    # How the hit was found: "vector" (question search), "keyword" (only the keyword search
+    # found it) or "error_link" (see error_link.py).
     origin: str = "vector"
     linked_from: str | None = None  # path of the log whose error line found this hit
 
     @property
     def score(self) -> float:
-        """The score the ranking is based on (vector similarity for the vector retriever)."""
+        """Similarity to the question, which the refusal gate reads. The vector retriever ranks
+        by it; keyword and hybrid rank by scores["keyword_score"] / scores["rrf_score"]."""
         return self.scores.get("vector_similarity", 0.0)
 
 

@@ -26,7 +26,12 @@ from incident_copilot.config import get_settings
 from incident_copilot.db import connect
 from incident_copilot.embeddings import Embedder, get_embedder
 from incident_copilot.evaluation.scratch import temporary_index
-from incident_copilot.retrieval import RETRIEVERS, Retriever, get_retriever
+from incident_copilot.retrieval import (
+    EXPERIMENTAL_RETRIEVERS,
+    RETRIEVERS,
+    Retriever,
+    get_retriever,
+)
 
 KS = (1, 3, 5, 8)
 CATEGORY_ORDER = ["log_diagnosis", "runbook", "schema", "incident"]
@@ -44,7 +49,7 @@ def evaluate(questions: list[dict], retriever: Retriever, max_k: int = max(KS)) 
         expected = set(q["expected_paths"])
         row = {"id": q["external_id"], "category": q["category"], "question": q["question"],
                "should_abstain": q["should_abstain"], "expected": sorted(expected),
-               "best_similarity": hits[0].score if hits else None,
+               "best_similarity": max((h.score for h in hits), default=None),
                "top_paths": [h.path for h in hits]}
         for k in KS:
             got = {h.path for h in hits[:k]}
@@ -133,8 +138,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--embedder", choices=["fastembed", "hashing"], default="fastembed")
     parser.add_argument("--window", type=int, default=None,
                         help="index into a temporary database with ERROR_CONTEXT_ENTRIES=N")
-    parser.add_argument("--retriever", action="append", choices=sorted(RETRIEVERS),
-                        help="repeatable (default: all retrievers)")
+    parser.add_argument("--retriever", action="append",
+                        choices=sorted(RETRIEVERS) + sorted(EXPERIMENTAL_RETRIEVERS),
+                        help="repeatable (default: the established ones, "
+                             f"{', '.join(RETRIEVERS)})")
     parser.add_argument("--json", dest="json_out", default=None, help="write per-question rows")
     args = parser.parse_args(argv)
 

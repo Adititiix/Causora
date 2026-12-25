@@ -1,4 +1,4 @@
-"""Day 3-5: vector search, then keyword (full-text) search + RRF fusion, then reranking.
+"""Vector search (the default's base) and optional keyword (full-text) search with RRF fusion.
 
 Each retriever implements the same interface, `retrieve(question, k, filters) -> list[Hit]`,
 so the eval harness can swap retrievers by name. So far:
@@ -21,6 +21,11 @@ selection to vector+error_link+date, one step at a time and all together:
                                        explicitly (retrieval/relations.py; since 2026-11-01)
   vector+error_link+evidence+context+scoped+norelations+date
                                      the line above without related documents
+
+Also opt-in, with Postgres full-text search (not BM25; keyword.py, hybrid.py):
+  keyword                 full-text search on the question only
+  hybrid                  vector + keyword, merged with Reciprocal Rank Fusion
+  hybrid+error_link+date  vector+error_link+date with hybrid as the base search
 """
 
 from functools import partial
@@ -30,6 +35,8 @@ from incident_copilot.retrieval.base import SOURCE_TYPES, Filters, Hit, Retrieve
 from incident_copilot.retrieval.date_aware import DateAwareRetriever
 from incident_copilot.retrieval.error_link import ErrorLinkRetriever
 from incident_copilot.retrieval.evidence import EvidenceRetriever
+from incident_copilot.retrieval.hybrid import HybridRetriever
+from incident_copilot.retrieval.keyword import KeywordRetriever
 from incident_copilot.retrieval.vector import VectorRetriever
 
 RETRIEVERS = {
@@ -64,6 +71,10 @@ EXPERIMENTAL_RETRIEVERS = {
     "vector+error_link+evidence+context+scoped+norelations+date": _evidence(
         "vector+error_link+evidence+context+scoped+norelations", log_context_companions=True,
         cap_only_when_dated=True),
+    "keyword": KeywordRetriever,
+    "hybrid": HybridRetriever,
+    "hybrid+error_link+date": partial(
+        DateAwareRetriever, inner_cls=partial(ErrorLinkRetriever, hybrid=True)),
 }
 
 
@@ -76,5 +87,5 @@ def get_retriever(name: str, embedder: Embedder) -> Retriever:
 
 
 __all__ = ["EXPERIMENTAL_RETRIEVERS", "RETRIEVERS", "SOURCE_TYPES", "DateAwareRetriever",
-           "ErrorLinkRetriever", "EvidenceRetriever", "Filters", "Hit", "Retriever",
-           "VectorRetriever", "get_retriever"]
+           "ErrorLinkRetriever", "EvidenceRetriever", "Filters", "Hit", "HybridRetriever",
+           "KeywordRetriever", "Retriever", "VectorRetriever", "get_retriever"]

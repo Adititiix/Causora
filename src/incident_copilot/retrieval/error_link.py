@@ -16,28 +16,41 @@ How (deterministic, no LLM, no keyword search, no reranking):
 
 Linked hits keep `vector_similarity` = similarity to the QUESTION (so the refusal gate is not
 inflated) and add `link_similarity` = similarity to the exception line.
+
+With `hybrid=True` (opt-in) step 1 uses HybridRetriever instead of vector search. Step 2 stays
+a vector search: only the base retriever for the question changes.
 """
 
 from dataclasses import replace
 
 from incident_copilot.embeddings import Embedder
 from incident_copilot.retrieval.base import Filters, Hit
+from incident_copilot.retrieval.hybrid import HybridRetriever
 from incident_copilot.retrieval.vector import VectorRetriever
 
 
 class ErrorLinkRetriever:
     name = "vector+error_link"
 
-    def __init__(self, embedder: Embedder, max_links: int = 2):
+    def __init__(self, embedder: Embedder, max_links: int = 2, hybrid: bool = False):
         self.embedder = embedder
         self.vector = VectorRetriever(embedder)
         self.max_links = max_links
+        self.hybrid = HybridRetriever(embedder) if hybrid else None
+        if hybrid:
+            self.name = "hybrid+error_link"
+
+    def search_question(self, question: str, question_vec, k: int, filters: Filters) -> list[Hit]:
+        """The base search the other steps build on."""
+        if self.hybrid is not None:
+            return self.hybrid.search(question, question_vec, k, filters)
+        return self.vector.search(question_vec, k, filters)
 
     def retrieve(self, question: str, k: int, filters: Filters | None = None) -> list[Hit]:
         filters = filters or Filters()
         question_vec = self.embedder.embed_query(question)
         self.last_question_vec = question_vec
-        hits = self.vector.search(question_vec, k, filters)
+        hits = self.search_question(question, question_vec, k, filters)
         if filters.source_types and "runbook" not in filters.source_types:
             return hits
         links = self.find_links(hits, question_vec, filters)

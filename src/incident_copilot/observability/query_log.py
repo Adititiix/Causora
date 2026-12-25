@@ -55,16 +55,19 @@ def _insert(*, question: str, answer, abstained: bool, retriever_name, latency_m
                 cur.executemany(
                     """
                     INSERT INTO retrievals (query_id, chunk_id, rank, vector_score,
-                                            used_in_answer, evidence_id, document_path,
+                                            keyword_score, rrf_score, used_in_answer,
+                                            evidence_id, document_path,
                                             source_type, chunk_index, section, ts_start,
                                             ts_end, chunk_content_hash, content)
                     -- The subselect stores NULL instead of failing if the chunk was
                     -- replaced between retrieval and logging.
                     VALUES (%s, (SELECT id FROM chunks WHERE id = %s::uuid), %s, %s, %s, %s,
-                            %s, %s, %s, %s, %s, %s, %s, %s)
+                            %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                     [
                         (query_id, h.chunk_id, h.rank, h.scores.get("vector_similarity"),
+                         # NULL unless a keyword or hybrid retriever found the chunk.
+                         h.scores.get("keyword_score"), h.scores.get("rrf_score"),
                          h.chunk_id in used, evidence_id(h), h.path, h.source_type,
                          h.chunk_index, h.section, h.ts_start, h.ts_end, h.content_hash,
                          h.text)
